@@ -8,22 +8,24 @@ const swishTerminal = ["ERROR", "DECLINED", "CANCELLED"];
 
 export function netsGiftCardOrder(attempt) {
   const { customer, slots, bookingRef, providerMinor, totalMinor, method } = attempt;
-  const items = slots.map(slot => {
+  const purchase = attempt.kind === "purchase";
+  const lines = purchase ? [{ timeSlotId: bookingRef, category: `Presentkort (×${attempt.quantity})`, priceMinor: providerMinor }] : slots;
+  const items = lines.map(slot => {
     const net = Math.round(slot.priceMinor / 1.25);
     return {
-      reference: slot.timeSlotId, name: slot.category, quantity: 1, unit: "booking",
+      reference: slot.timeSlotId, name: slot.category, quantity: 1, unit: purchase ? "st" : "booking",
       unitPrice: net, taxRate: 2500, taxAmount: slot.priceMinor - net,
       grossTotalAmount: slot.priceMinor, netTotalAmount: net
     };
   });
   const credit = providerMinor - totalMinor;
-  items.push({ reference: "GIFT_CARD", name: "Presentkort", quantity: 1, unit: "st",
+  if (!purchase) items.push({ reference: "GIFT_CARD", name: "Presentkort", quantity: 1, unit: "st",
     unitPrice: credit, taxRate: 0, taxAmount: 0, grossTotalAmount: credit, netTotalAmount: credit });
   const address = { addressLine1: customer.address, postalCode: customer.postalCode, city: customer.city, country: "SWE" };
   return {
     order: { items, amount: providerMinor, currency: "SEK", reference: bookingRef },
     checkout: {
-      url: websiteRoot + "/checkout", integrationType: "EmbeddedCheckout",
+      url: websiteRoot + (purchase ? "/presentkort-checkout" : "/checkout"), integrationType: "EmbeddedCheckout",
       termsUrl: websiteRoot + "/anvandarvillkor", merchantHandlesConsumerData: true, countryCode: "SWE",
       consumer: {
         email: customer.email, privatePerson: { firstName: customer.firstName, lastName: customer.lastName },
@@ -59,6 +61,7 @@ export function createGiftCardProviders({ db, client, fetch, netsKey, swishClien
 
   async function start(attempt) {
     if (attempt.state !== "prepared") return attempt;
+    if (attempt.kind === "purchase" && !attempt.providerMinor) return settle(attempt, 0);
     const claimed = await attempts.findOneAndUpdate({ _id: attempt._id, state: "prepared" },
       { $set: { state: "starting" } }, { returnDocument: "after" });
     if (!claimed) return attempts.findOne({ _id: attempt._id });
@@ -98,7 +101,7 @@ export function createGiftCardProviders({ db, client, fetch, netsKey, swishClien
         { $set: { state: "pending", paymentId, ...(paymentRequestToken && { paymentRequestToken }) } },
         { session, returnDocument: "after" });
       if (!updated) return attempts.findOne({ _id: claimed._id }, { session });
-      if (!swish) await db.collection("bookings").updateMany({ giftCardCheckoutId: claimed.bookingKey },
+      if (!swish && claimed.kind !== "purchase") await db.collection("bookings").updateMany({ giftCardCheckoutId: claimed.bookingKey },
         { $set: { paymentId } }, { session });
       return updated;
     }));

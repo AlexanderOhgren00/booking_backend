@@ -1,3 +1,4 @@
+import { finishPurchase } from "./giftCardPurchase.js";
 import { createHash, randomUUID } from "node:crypto";
 
 const HOLD_MS = 15 * 60 * 1000;
@@ -179,6 +180,14 @@ export async function settleGiftCardCheckout(db, client, id, confirmedMinor) {
     const attempt = await attempts.findOne({ _id: id }, { session });
     if (!attempt || attempt.providerMinor !== confirmedMinor) throw new GiftCardCheckoutError(409, "PAYMENT_AMOUNT_MISMATCH");
     if (attempt.state === "settled") return { attempt, changed: false };
+    if (attempt.kind === "purchase") {
+      const states = attempt.providerMinor ? ["starting", "pending", "charging", "cancelling"] : ["prepared"];
+      if (!states.includes(attempt.state)) throw new GiftCardCheckoutError(409, "PAYMENT_STATE_CONFLICT");
+      const issued = await finishPurchase(db, session, attempt, true);
+      const update = { ...issued, state: "settled", settledAt: new Date() };
+      await attempts.updateOne({ _id: id }, { $set: update }, { session });
+      return { attempt: { ...attempt, ...update }, changed: true };
+    }
     if (!["starting", "pending", "charging", "cancelling"].includes(attempt.state)) {
       throw new GiftCardCheckoutError(409, "PAYMENT_STATE_CONFLICT");
     }
@@ -217,6 +226,11 @@ export async function releaseGiftCardCheckout(db, client, id, states) {
     const attempts = db.collection("giftCardCheckouts");
     const attempt = await attempts.findOne({ _id: id, state: { $in: states } }, { session });
     if (!attempt) return false;
+    if (attempt.kind === "purchase") {
+      await finishPurchase(db, session, attempt, false);
+      await attempts.updateOne({ _id: id }, { $set: { state: "cancelled", cancelledAt: new Date() } }, { session });
+      return true;
+    }
     for (const { reference, amountMinor } of attempt.allocations) {
       const result = await db.collection("giftcards").updateOne(
         { reference, heldMinor: { $gte: amountMinor } }, { $inc: { heldMinor: -amountMinor } }, { session }
@@ -234,6 +248,7 @@ export async function releaseGiftCardCheckout(db, client, id, states) {
 }
 
 export function checkoutResult(attempt) {
+  if (attempt.kind === "purchase") return { state: attempt.state };
   const paymentMethod = attempt.method === "giftcard" ? "Presentkort"
     : attempt.method.startsWith("swish") ? "Swish" : "Nets Easy";
   return {

@@ -1,3 +1,4 @@
+import { quotePurchase, preparePurchase, purchaseReceipt } from "../giftCardPurchase.js";
 import express from "express";
 import { ObjectId } from "mongodb";
 import db, { client } from "../db/connections.js";
@@ -721,6 +722,21 @@ async function deliverGiftCardReceipt(attempt) {
     $or: [{ receiptLeaseUntil: null }, { receiptLeaseUntil: { $lt: now } }]
   }, { $set: { receiptLeaseUntil: new Date(+now + 120000) } });
   if (!claimed) return;
+  if (attempt.kind === "purchase") {
+    const lines = attempt.references.map(ref => ref + " – " + attempt.unitMinor / 100 + " SEK");
+    await transporter.sendMail({ from: process.env.EMAIL_USER, to: attempt.customer.email,
+      subject: "Presentkort från Mint Escape Room",
+      text: [`Hej ${attempt.customer.firstName}!`, attempt.customer.message,
+        "Dina presentkort hos Mint Escape Room", ...lines,
+        `Summa före rabatt: ${attempt.subtotalMinor / 100} SEK`,
+        attempt.discountMinor ? `Rabatt: −${attempt.discountMinor / 100} SEK` : "",
+        `Betalt med ${attempt.paymentMethod}: ${attempt.providerMinor / 100} SEK`,
+        `Varav moms: ${(attempt.providerMinor * 0.2 / 100).toFixed(2)} SEK`,
+        "Ange presentkortsnumret vid bokning på mintescaperoom.se eller ring 018-21 11 10.",
+        "Mint Escape Room AB, Vaksalagatan 31 A, 753 31 Uppsala."].filter(Boolean).join("\n") });
+    await giftCardAttempts.updateOne({ _id: attempt._id }, { $set: { receiptSentAt: new Date() } });
+    return;
+  }
   const receipt = checkoutResult(attempt);
   try {
     await sendConfirmationEmail(attempt.customer.email, "Bokningsbekräftelse", {
@@ -741,6 +757,11 @@ async function deliverGiftCardReceipt(attempt) {
 }
 
 async function notifyGiftCardSettlement(attempt) {
+  if (attempt.kind === "purchase") {
+    await broadcast({ type: "giftcardCreated", message: "Presentkortsköp slutfört" });
+    await deliverGiftCardReceipt(attempt).catch(error => console.error("Gift card receipt delivery failed", error.message));
+    return;
+  }
   const bookings = attempt.slots.map(({ year, month, day, category, time, timeSlotId }) =>
     ({ year, month, day, category, time, timeSlotId }));
   await broadcast({
@@ -766,6 +787,25 @@ function respondGiftCardError(res, error) {
 }
 
 const giftCardCheckoutLimiter = rateLimit({ windowMs: 60_000, max: 30 });
+
+router.post("/gift-card-purchases/quote", giftCardCheckoutLimiter, async (req, res) => {
+  try { return res.json(await quotePurchase(db, req.body)); }
+  catch (error) { return respondGiftCardError(res, error); }
+});
+
+router.post("/gift-card-purchases", giftCardCheckoutLimiter, async (req, res) => {
+  try {
+    const attempt = await preparePurchase(db, client, req.body);
+    return res.json(purchaseReceipt(await giftCardProviders.start(attempt)));
+  } catch (error) { return respondGiftCardError(res, error); }
+});
+
+router.get("/gift-card-purchases/:id", async (req, res) => {
+  try {
+    const order = await giftCardAttempts.findOne({ _id: req.params.id, kind: "purchase" });
+    return order ? res.json(purchaseReceipt(order)) : res.sendStatus(404);
+  } catch (error) { return respondGiftCardError(res, error); }
+});
 
 router.get("/booking-gift-cards/:reference", giftCardCheckoutLimiter, async (req, res) => {
   const reference = req.params.reference.trim();
@@ -924,6 +964,13 @@ router.post("/v1/payments/:paymentId/initialize", async (req, res) => {
     const { discountApplied } = req.body;
     let appliedDiscountCode = null;
 
+    if (discountApplied && body.combinedData?.length) {
+      if (typeof discountApplied !== "string") return res.status(400).json({ error: "Ogiltig rabattkod" });
+      const held = await holdDiscount(db, discountApplied, paymentId);
+      if (!held.matchedCount) return res.status(400).json({ error: "Rabattkoden gäller inte för bokningen" });
+      appliedDiscountCode = discountApplied;
+    }
+
     // Add bookings to backup collection before processing
     try {
       const collections = db.collection("bookings");
@@ -971,29 +1018,6 @@ router.post("/v1/payments/:paymentId/initialize", async (req, res) => {
     } catch (backupError) {
       console.error(`❌ Error creating backup for paymentId ${paymentId}:`, backupError);
       // Continue processing even if backup fails
-    }
-
-    // Update discount usage if discountApplied is provided
-    if (discountApplied && body.combinedData && body.combinedData.length > 0) {
-      try {
-        if (paymentId) {
-          console.log(`Updating discount ${discountApplied} with usedBy: ${paymentId}`);
-          
-          const discountUpdateResult = await holdDiscount(db, discountApplied, paymentId);
-          
-          if (discountUpdateResult.matchedCount > 0) {
-            appliedDiscountCode = discountApplied;
-            console.log(`✅ Successfully updated discount ${discountApplied} with payment ID ${paymentId}`);
-          } else {
-            console.log(`⚠️ No discount found with key: ${discountApplied}`);
-          }
-        } else {
-          console.log(`⚠️ No paymentId available`);
-        }
-      } catch (discountError) {
-        console.error(`❌ Error updating discount usage:`, discountError);
-        // Continue processing even if discount update fails
-      }
     }
 
     // Ensure paymentId is saved on the affected bookings so the webhook can update them later
@@ -3332,8 +3356,13 @@ router.post("/createDiscount", async (req, res) => {
     minimumAmount, 
     applicableCategories,
     allowedWeekdays,
-    validationScope
+    validationScope, bookings = true, giftCards = false
   } = req.body;
+
+  if (typeof bookings !== "boolean" || typeof giftCards !== "boolean" || (!bookings && !giftCards) ||
+      (giftCards && !["total_fixed", "total_percentage"].includes(discountType))) {
+    return res.status(400).json({ error: "Välj ett giltigt användningsområde. Presentkort kräver rabatt på totalbeloppet." });
+  }
 
   if (!code || !discountType || amount === undefined || amount === null) {
     return res.status(400).json({ error: "Code, discount type, and amount are required" });
@@ -3376,6 +3405,7 @@ router.post("/createDiscount", async (req, res) => {
     }
 
     const discountDocument = {
+      bookings, giftCards,
       code,
       description: description || "",
       discountType,
@@ -3418,7 +3448,7 @@ router.post("/discounts", async (req, res) => {
     const collections = db.collection("discounts");
 
     const discountDoc = await collections.findOne({ code: discount });
-    if (!discountDoc) {
+    if (!discountDoc || discountDoc.bookings === false) {
       return res.status(400).json({ error: "Invalid discount code" });
     }
     res.status(200).json({ message: "Discount applied", discount: discountDoc });
@@ -3441,7 +3471,7 @@ router.post("/validateDiscount", async (req, res) => {
     const collections = db.collection("discounts");
     const discountDoc = await collections.findOne({ code });
 
-    if (!discountDoc) {
+    if (!discountDoc || discountDoc.bookings === false) {
       return res.status(400).json({ 
         valid: false, 
         message: "Invalid discount code" 
@@ -3464,6 +3494,14 @@ router.post("/validateDiscount", async (req, res) => {
       });
     }
 
+    // A shared campaign can have its last available use reserved by a gift-card purchase.
+    if (discountDoc.giftCards) {
+      const holds = Array.isArray(discountDoc.usedBy) ? discountDoc.usedBy.length : Number(Boolean(discountDoc.usedBy));
+      if ((discountDoc.usageType === "single_use" && holds) ||
+          (discountDoc.maxUses && (discountDoc.usedCount || 0) + holds >= discountDoc.maxUses)) {
+        return res.status(400).json({ valid: false, message: "Rabattkodens användningsgräns är nådd" });
+      }
+    }
     // Check usage limits
     if (discountDoc.usageType === 'single_use' && discountDoc.usedBy.includes(bookingId)) {
       return res.status(400).json({ 
@@ -3646,7 +3684,7 @@ router.patch("/useDiscount/:code", async (req, res) => {
     const collections = db.collection("discounts");
     const discountDoc = await collections.findOne({ code });
 
-    if (!discountDoc) {
+    if (!discountDoc || discountDoc.bookings === false) {
       return res.status(400).json({ error: "Invalid discount code" });
     }
 

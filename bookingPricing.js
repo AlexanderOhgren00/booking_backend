@@ -61,7 +61,16 @@ const heldPayments = {
 
 export async function holdDiscount(db, code, paymentId) {
   return db.collection("discounts").updateOne(
-    { $or: [{ code }, { key: code }] },
+    { bookings: { $ne: false }, $or: [{ code }, { key: code }], $expr: { $or: [
+      { $ne: [{ $ifNull: ["$giftCards", false] }, true] },
+      { $in: [{ $literal: paymentId }, heldPayments] },
+      { $and: [
+        { $eq: ["$isActive", true] },
+        { $or: [{ $ne: ["$usageType", "single_use"] }, { $eq: [{ $size: heldPayments }, 0] }] },
+        { $or: [{ $eq: [{ $ifNull: ["$maxUses", null] }, null] },
+          { $lt: [{ $add: [{ $ifNull: ["$usedCount", 0] }, { $size: heldPayments }] }, "$maxUses"] }] }
+      ] }
+    ] } },
     [{ $set: { usedBy: { $setUnion: [heldPayments, { $literal: [paymentId] }] }, updatedAt: "$$NOW" } }]
   );
 }
