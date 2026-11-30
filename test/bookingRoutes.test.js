@@ -268,6 +268,19 @@ test('production booking handlers with isolated MongoDB', { skip: !process.env.M
     assert.equal((await h.db.collection('giftcards').findOne({})).totalAmount, 815);
   });
 
+  await t.test('company invoice rejects Klubbrabatten before changing the booking or campaign', async () => {
+    const h = await fixture({ bookings: [booking({ available: true, paymentId: null })], discounts: [campaign] });
+    const validation = await h.request('post', '/validateDiscount', { body: { code: campaign.code, paymentMethod: 'Faktura Företag' } });
+    assert.equal(validation.body.reason, 'online_only');
+    const checkout = await h.request('patch', '/checkout', {
+      body: booking({ available: false, paymentId: null, discountCode: campaign.code })
+    });
+    assert.equal(checkout.statusCode, 400);
+    assert.equal(checkout.body.reason, 'online_only');
+    assert.equal((await h.db.collection('bookings').findOne({})).available, true);
+    assert.equal((await h.db.collection('discounts').findOne({})).usedCount, 0);
+  });
+
   await t.test('invoice checkout clears old paid audit without running payment finalization', async () => {
     const h = await fixture({ bookings: [booking({ available: true, paymentId: null, originalCost: 999, discountCode: 'OLD' })] });
     const response = await h.request('patch', '/checkout', { body: { ...booking(), available: false, payed: 'ej betalat', paymentId: null, discount: 0 } });
