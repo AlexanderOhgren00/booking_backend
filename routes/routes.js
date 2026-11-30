@@ -3459,9 +3459,16 @@ router.post("/discounts", async (req, res) => {
   }
 });
 
+const isClubDiscount = code => typeof code === 'string' && code.trim().toUpperCase() === 'K85GN9YS2';
+const clubPaymentError = { valid: false, reason: 'online_only', message: 'Klubbrabatten gäller endast vid betalning med kort eller Swish.' };
+
 // New enhanced discount validation endpoint
 router.post("/validateDiscount", async (req, res) => {
   const { code, players, category, totalAmount, bookingId, bookings } = req.body;
+
+  if (isClubDiscount(code) && req.body.paymentMethod != null && !['Kort', 'Swish'].includes(req.body.paymentMethod)) {
+    return res.status(400).json(clubPaymentError);
+  }
 
   if (!code) {
     return res.status(400).json({ error: "Discount code is required" });
@@ -3743,6 +3750,10 @@ router.patch("/checkout", async (req, res) => {
   delete updateData.giftCardAllocations;
   delete updateData.providerPaidMinor;
   const isFromAdmin = req.query.fromAdmin === 'true' || req.headers['x-from-admin'] === 'true';
+
+  if (!isFromAdmin && updateData.available === false && !updateData.paymentId && isClubDiscount(updateData.discountCode)) {
+    return res.status(400).json(clubPaymentError);
+  }
 
   try {
     const incomingPaymentId = updateData.paymentId;
