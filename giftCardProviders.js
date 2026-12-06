@@ -74,7 +74,8 @@ export function createGiftCardProviders({ db, client, fetch, netsKey, swishClien
       const response = await swishClient().put(swishRoot + "/v2/paymentrequests/" + paymentId, {
         payeePaymentReference: paymentId, payeeAlias: "1230047647", currency: "SEK",
         callbackUrl: callbackRoot + "/swish/callback", callbackIdentifier: claimed.callbackIdentifier,
-        amount: (claimed.providerMinor / 100).toFixed(2), message: "Mint Escape Room " + claimed.bookingRef,
+        amount: (claimed.providerMinor / 100).toFixed(2),
+        message: claimed.kind === "purchase" ? "Presentkort Mint Escape Room" : "Mint Escape Room " + claimed.bookingRef,
         ...(!mobile && { payerAlias: phone })
       }, { validateStatus: () => true });
       if (response.status !== 201) {
