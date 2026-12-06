@@ -46,6 +46,7 @@ test("gift card purchase checkout and discount scopes", { skip: !process.env.MON
       };
       h.context.axios = { create: () => ({ put: async (url, data) => {
         swish = data; amount = Math.round(Number(data.amount) * 100);
+        assert.ok(data.message.length <= 50, "Swish messages must fit within 50 characters");
         assert.equal(Boolean(data.payerAlias), method === "swish");
         return { status: 201, headers: { paymentrequesttoken: "mobile-token" } };
       } }) };
