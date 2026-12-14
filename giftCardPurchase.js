@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomInt, randomUUID } from "node:crypto";
 import { GiftCardCheckoutError } from "./giftCardCheckout.js";
 
 function reject(code) { throw new GiftCardCheckoutError(400, code); }
@@ -64,6 +64,38 @@ export async function preparePurchase(db, client, body) {
   }));
 }
 
+const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
+function newReference() {
+  return "GC-" + Array.from({ length: 6 }, () => alphabet[randomInt(alphabet.length)]).join("");
+}
+
+export class ReferenceConflict extends Error {}
+
+async function reserveReferences(db, session, quantity) {
+  const codes = new Set();
+  for (let round = 0; round < 8; round++) {
+    for (let i = codes.size; i < quantity; i++) codes.add(newReference());
+    // Include legacy cards, even when their balance is zero.
+    const existing = await db.collection("giftcards").find(
+      { reference: { $in: [...codes] } },
+      { session, projection: { reference: 1 }, collation: { locale: "en", strength: 2 } }
+    ).toArray();
+    for (const card of existing) codes.delete(card.reference.toUpperCase());
+    if (codes.size !== quantity) continue;
+    // The unique _id prevents concurrent checkouts from issuing the same code.
+    // These reservations commit or roll back with the cards and payment state.
+    try {
+      await db.collection("giftCardReferences").insertMany([...codes].map(_id => ({ _id })), { session });
+    } catch (error) {
+      if (error.code !== 11000) throw error;
+      throw new ReferenceConflict("Gift card reference already reserved", { cause: error });
+    }
+    return [...codes];
+  }
+  throw new Error("Unable to allocate unique gift card references");
+}
+
 export async function finishPurchase(db, session, order, completed) {
   if (order.discountCode) {
     const changes = { $pull: { usedBy: order.bookingRef } };
@@ -76,7 +108,7 @@ export async function finishPurchase(db, session, order, completed) {
   const { firstName, lastName, email, number, message, deliveryDate } = order.customer;
   const name = firstName + " " + lastName;
   const now = new Date();
-  const references = Array.from({ length: order.quantity }, () => "GC-" + randomUUID().replaceAll("-", "").toUpperCase());
+  const references = await reserveReferences(db, session, order.quantity);
   const paymentMethod = !order.providerMinor ? "Rabattkod" : order.method.startsWith("swish") ? "Swish" : "Nets Easy";
   await db.collection("giftcards").insertMany(references.map(reference => ({
     reference, quantity: 1, amount: order.unitMinor / 100, totalAmount: order.unitMinor / 100,

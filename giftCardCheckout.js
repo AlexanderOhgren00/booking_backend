@@ -1,4 +1,4 @@
-import { finishPurchase } from "./giftCardPurchase.js";
+import { finishPurchase, ReferenceConflict } from "./giftCardPurchase.js";
 import { createHash, randomUUID } from "node:crypto";
 
 const HOLD_MS = 15 * 60 * 1000;
@@ -175,6 +175,17 @@ export async function prepareGiftCardCheckout(db, client, body) {
 }
 
 export async function settleGiftCardCheckout(db, client, id, confirmedMinor) {
+  // A duplicate key aborts the MongoDB transaction. Retry with a fresh snapshot.
+  for (let retry = 0; ; retry++) {
+    try {
+      return await settleOnce(db, client, id, confirmedMinor);
+    } catch (error) {
+      if (!(error instanceof ReferenceConflict) || retry >= 2) throw error;
+    }
+  }
+}
+
+async function settleOnce(db, client, id, confirmedMinor) {
   return client.withSession(session => session.withTransaction(async () => {
     const attempts = db.collection("giftCardCheckouts");
     const attempt = await attempts.findOne({ _id: id }, { session });
