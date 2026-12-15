@@ -3462,6 +3462,15 @@ router.post("/discounts", async (req, res) => {
 const isClubDiscount = code => typeof code === 'string' && code.trim().toUpperCase() === 'K85GN9YS2';
 const clubPaymentError = { valid: false, reason: 'online_only', message: 'Klubbrabatten gäller endast vid betalning med kort eller Swish.' };
 
+// A discount code sent by the website on an invoice booking is trusted only when
+// it resolves to an existing, bookable discount doc. The code is recorded for
+// admin display; Klubbrabatten stays online-payment-only via the check above.
+async function codeMatchesHold(db, slotId, code) {
+  if (typeof code !== 'string' || !code.trim() || isClubDiscount(code)) return false;
+  const doc = await db.collection('discounts').findOne({ code: code.trim() });
+  return Boolean(doc && doc.isActive && doc.bookings !== false);
+}
+
 // New enhanced discount validation endpoint
 router.post("/validateDiscount", async (req, res) => {
   const { code, players, category, totalAmount, bookingId, bookings } = req.body;
@@ -3785,7 +3794,10 @@ router.patch("/checkout", async (req, res) => {
     } else if (!isFromAdmin && (updateData.available === "occupied" || updateData.available === false)) {
       // A new customer's reservation cannot inherit an earlier payment stamp.
       updateData.originalCost = null;
-      updateData.discountCode = null;
+      const incomingCode = updateData.discountCode;
+      if (!codeMatchesHold(db, slotId, incomingCode)) {
+        updateData.discountCode = null;
+      }
     }
     // Fix 6: When marking a slot as occupied from a customer payment, only match if the slot
     // is free (paymentId null) or already belongs to this paymentId. This prevents the last-write-wins
