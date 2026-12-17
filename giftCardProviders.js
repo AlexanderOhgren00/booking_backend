@@ -70,7 +70,7 @@ export function createGiftCardProviders({ db, client, fetch, netsKey, swishClien
     let paymentRequestToken;
     if (swish) {
       const mobile = claimed.method === "swish-mobile";
-      const phone = claimed.customer.number.replace(/[ -]/g, "").replace(/^0/, "46").replace(/^\+/, "");
+      const phone = (claimed.payerNumber ?? claimed.customer.number).replace(/[ -]/g, "").replace(/^0/, "46").replace(/^\+/, "");
       const response = await swishClient().put(swishRoot + "/v2/paymentrequests/" + paymentId, {
         payeePaymentReference: paymentId, payeeAlias: "1230047647", currency: "SEK",
         callbackUrl: callbackRoot + "/swish/callback", callbackIdentifier: claimed.callbackIdentifier,

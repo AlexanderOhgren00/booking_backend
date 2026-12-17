@@ -28,7 +28,13 @@ export async function quotePurchase(db, body, session) {
 }
 
 export async function preparePurchase(db, client, body) {
-  const { attemptId, method, expectedMinor } = body;
+  const { attemptId, expectedMinor } = body;
+  const alternate = body.method === "swish-payer";
+  const method = alternate ? "swish" : body.method;
+  if (alternate && (typeof body.payerNumber !== "string" || !/^\+[1-9]\d{6,14}$/.test(body.payerNumber))) {
+    reject("INVALID_CUSTOMER");
+  }
+  if (!alternate && body.payerNumber !== undefined) reject("INVALID_CUSTOMER");
   if (typeof attemptId !== "string" || !/^[a-f0-9-]{36}$/i.test(attemptId) ||
       !["nets", "swish", "swish-mobile"].includes(method)) reject("INVALID_CART");
   const customer = Object.fromEntries(["firstName", "lastName", "email", "number", "phonePrefix", "phoneNumber", "message", "deliveryDate"].map(k =>
@@ -36,7 +42,7 @@ export async function preparePurchase(db, client, body) {
   if (!customer.firstName || !customer.lastName || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email) ||
       (method === "swish" && !/^\+?[\d -]{7,20}$/.test(customer.number))) reject("INVALID_CUSTOMER");
   const fingerprint = createHash("sha256").update(JSON.stringify([method, expectedMinor, customer,
-    body.unitMinor, body.quantity, body.discountCode || ""])).digest("hex");
+    body.unitMinor, body.quantity, body.discountCode || "", ...(alternate ? [body.payerNumber] : [])])).digest("hex");
   const orders = db.collection("giftCardCheckouts");
   return client.withSession(s => s.withTransaction(async () => {
     const existing = await orders.findOne({ _id: attemptId }, { session: s });
@@ -56,6 +62,7 @@ export async function preparePurchase(db, client, body) {
     }
     const now = new Date();
     const order = { _id: attemptId, kind: "purchase", fingerprint, ...quote, customer, method,
+      ...(alternate && { payerNumber: body.payerNumber }),
       bookingRef, bookingKey: bookingRef, state: "prepared", createdAt: now, expiresAt: new Date(+now + 15 * 60_000),
       paymentId: method.startsWith("swish") ? randomUUID().replaceAll("-", "").toUpperCase() : null,
       callbackIdentifier: randomUUID() };
