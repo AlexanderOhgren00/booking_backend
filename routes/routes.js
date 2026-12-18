@@ -1,4 +1,4 @@
-import { quotePurchase, preparePurchase, purchaseReceipt } from "../giftCardPurchase.js";
+import { quotePurchase, preparePurchase, purchaseReceipt, sendPurchaseEmails } from "../giftCardPurchase.js";
 import express from "express";
 import { ObjectId } from "mongodb";
 import db, { client } from "../db/connections.js";
@@ -723,25 +723,14 @@ async function deliverGiftCardReceipt(attempt) {
   }, { $set: { receiptLeaseUntil: new Date(+now + 120000) } });
   if (!claimed) return;
   if (attempt.kind === "purchase") {
-    const lines = attempt.references.map(ref => ref + " – " + attempt.unitMinor / 100 + " SEK");
-    await transporter.sendMail({ from: process.env.EMAIL_USER, to: attempt.customer.email,
-      subject: "Presentkort från Mint Escape Room",
-      text: [`Hej ${attempt.customer.firstName}!`, attempt.customer.message,
-        "Dina presentkort hos Mint Escape Room", ...lines,
-        `Summa före rabatt: ${attempt.subtotalMinor / 100} SEK`,
-        attempt.discountMinor ? `Rabatt: −${attempt.discountMinor / 100} SEK` : "",
-        `Betalt med ${attempt.paymentMethod}: ${attempt.providerMinor / 100} SEK`,
-        `Varav moms: ${(attempt.providerMinor * 0.2 / 100).toFixed(2)} SEK`,
-        "Ange presentkortsnumret vid bokning på mintescaperoom.se eller ring 018-21 11 10.",
-        "Mint Escape Room AB, Vaksalagatan 31 A, 753 31 Uppsala."].filter(Boolean).join("\n") });
-    await giftCardAttempts.updateOne({ _id: attempt._id }, { $set: { receiptSentAt: new Date() } });
+    await sendPurchaseEmails(claimed, transporter, giftCardAttempts, process.env.EMAIL_USER);
     return;
   }
   const receipt = checkoutResult(attempt);
   try {
     await sendConfirmationEmail(attempt.customer.email, "Bokningsbekräftelse", {
       bookingRef: receipt.bookingRef,
-      bookingDate: attempt.settledAt.toISOString().slice(0, 10),
+      bookingDate: attempt.settledAt.toLocaleDateString('sv-SE', { timeZone: 'Europe/Stockholm' }),
       items: receipt.slots.map(slot => ({
         category: slot.category, date: `${slot.day} ${slot.month} ${slot.year}`,
         time: slot.time, players: slot.players, cost: slot.priceMinor / 100
@@ -793,12 +782,15 @@ router.post("/gift-card-purchases/quote", giftCardCheckoutLimiter, async (req, r
   catch (error) { return respondGiftCardError(res, error); }
 });
 
-router.post("/gift-card-purchases", giftCardCheckoutLimiter, async (req, res) => {
+router.post("/gift-card-purchases", giftCardCheckoutLimiter, startGiftPurchase);
+router.post("/gift-card-purchases/pdf", giftCardCheckoutLimiter, startGiftPurchase);
+
+async function startGiftPurchase(req, res) {
   try {
     const attempt = await preparePurchase(db, client, req.body);
     return res.json(purchaseReceipt(await giftCardProviders.start(attempt)));
   } catch (error) { return respondGiftCardError(res, error); }
-});
+}
 
 router.get("/gift-card-purchases/:id", async (req, res) => {
   try {
@@ -875,7 +867,9 @@ async function reconcileGiftCardCheckouts() {
     const receipts = await giftCardAttempts.find({
       state: "settled", receiptSentAt: null, $or: [{ receiptLeaseUntil: null }, { receiptLeaseUntil: { $lt: now } }]
     }).limit(20).toArray();
-    for (const attempt of receipts) await deliverGiftCardReceipt(attempt);
+    for (const attempt of receipts) {
+      await deliverGiftCardReceipt(attempt).catch(error => console.error("Receipt retry failed", error.message));
+    }
   } catch (error) {
     console.error("Gift card checkout cleanup failed", error.message);
   }

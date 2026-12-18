@@ -42,7 +42,7 @@ test('replaces legacy collisions and issues distinct short codes only once', asy
   assert.deepEqual(h.cards.map(card => card.reference), attempt.references);
   assert.equal(new Set(attempt.references).size, 50);
   for (const code of attempt.references) {
-    assert.match(code, /^GC-[A-Z0-9]{6}$/);
+    assert.match(code, /^[A-Z0-9]{8}$/);
     assert.notEqual(code.toLowerCase(), h.legacy());
   }
 });
