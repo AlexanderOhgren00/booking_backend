@@ -46,6 +46,7 @@ for (const direct of [true, false]) test('delivery and receipt, direct=' + direc
   assert.equal(messages.length, 0);
   Object.assign(order, await finishPurchase(db, {}, order, true), { state: 'settled' });
   assert.equal(purchaseReceipt(order).recipientEmail, direct ? recipient.email : buyer.email);
+  assert.equal(purchaseReceipt(order).purchasedAt.toISOString(), cards[0].createdAt);
   assert.equal(cards[0].validUntil, order.validUntil);
   assert.equal(cards[0].recipientEmail, direct ? recipient.email : buyer.email);
   if (direct) await assert.rejects(send(), /receipt failed/);
@@ -60,7 +61,10 @@ for (const direct of [true, false]) test('delivery and receipt, direct=' + direc
     assert.equal(messages[1].attachments, undefined);
   }
   assert.equal(messages[0].attachments.length, 2);
-  messages[0].attachments.forEach(({ content }, index) => {
+  messages[0].attachments.forEach(({ content, filename, contentType }, index) => {
+    assert.match(order.references[index], /^[A-Z0-9]{8}$/);
+    assert.equal(filename, 'Presentkort-' + cards[index].reference + '.pdf');
+    assert.equal(contentType, 'application/pdf');
     const pdf = content.toString('latin1');
     assert.match(pdf, /^%PDF/);
     assert.ok(pdf.includes(Buffer.from(order.references[index]).toString('hex')));

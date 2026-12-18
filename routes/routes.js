@@ -730,7 +730,7 @@ async function deliverGiftCardReceipt(attempt) {
   try {
     await sendConfirmationEmail(attempt.customer.email, "Bokningsbekräftelse", {
       bookingRef: receipt.bookingRef,
-      bookingDate: attempt.settledAt.toISOString().slice(0, 10),
+      bookingDate: attempt.settledAt.toLocaleDateString('sv-SE', { timeZone: 'Europe/Stockholm' }),
       items: receipt.slots.map(slot => ({
         category: slot.category, date: `${slot.day} ${slot.month} ${slot.year}`,
         time: slot.time, players: slot.players, cost: slot.priceMinor / 100

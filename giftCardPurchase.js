@@ -89,7 +89,7 @@ export async function preparePurchase(db, client, body) {
 const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
 function newReference() {
-  return "GC-" + Array.from({ length: 6 }, () => alphabet[randomInt(alphabet.length)]).join("");
+  return Array.from({ length: 8 }, () => alphabet[randomInt(alphabet.length)]).join("");
 }
 
 export class ReferenceConflict extends Error {}
@@ -141,12 +141,13 @@ export async function finishPurchase(db, session, order, completed) {
     discountCode: order.discountCode, paymentId: order.paymentId, purchaseRef: order.bookingRef,
     paidAt: now.toISOString(), created: now.toISOString(), createdAt: now.toISOString(), updatedAt: now
   })), { session });
-  return { references, paymentMethod, validUntil };
+  return { references, paymentMethod, validUntil, purchasedAt: now };
 }
 
 export function purchaseReceipt(order) {
   return { state: order.state, paymentId: order.paymentId, paymentRequestToken: order.paymentRequestToken,
     ...(order.state === "settled" && {
+      purchasedAt: order.purchasedAt ?? order.settledAt,
       reference: order.bookingRef, references: order.references, quantity: order.quantity,
       amount: order.unitMinor / 100, totalAmount: order.providerMinor / 100,
       discountAmount: order.discountMinor / 100, payed: order.paymentMethod,
